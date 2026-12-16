@@ -1,0 +1,91 @@
+name: Gerar AAB
+
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  GODOT: "4.7.2"
+  PACOTE: "com.meujogo.mitodasneves"   # troque ANTES da primeira publicação
+
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Abrir o zip do jogo
+        run: |
+          for z in *.zip; do [ -f "$z" ] && unzip -oq "$z" -d jogo; done
+          P=$(find . -name project.godot | head -n 1)
+          test -n "$P" || { echo "project.godot não encontrado"; exit 1; }
+          echo "PROJ=$(realpath "$(dirname "$P")")" >> "$GITHUB_ENV"
+
+      - name: Baixar o Godot
+        run: |
+          U=https://github.com/godotengine/godot/releases/download/$GODOT-stable
+          wget -q $U/Godot_v$GODOT-stable_linux.x86_64.zip $U/Godot_v$GODOT-stable_export_templates.tpz
+          unzip -q Godot_v$GODOT-stable_linux.x86_64.zip
+          sudo mv Godot_v$GODOT-stable_linux.x86_64 /usr/local/bin/godot
+          T=$HOME/.local/share/godot/export_templates/$GODOT.stable
+          mkdir -p $T
+          unzip -q Godot_v$GODOT-stable_export_templates.tpz
+          mv templates/* $T/
+
+      - name: Configurar o Android
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $HOME/upload.jks
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.1.0"
+          mkdir -p $HOME/.config/godot
+          cat > $HOME/.config/godot/editor_settings-4.7.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          EOF
+          cat > "$PROJ/export_presets.cfg" <<EOF
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter="*.json"
+          exclude_filter="tools/*"
+          export_path=""
+
+          [preset.0.options]
+
+          gradle_build/use_gradle_build=true
+          gradle_build/export_format=1
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          version/code=$GITHUB_RUN_NUMBER
+          version/name="1.0.$GITHUB_RUN_NUMBER"
+          package/unique_name="$PACOTE"
+          package/name="O Mito das Neves"
+          screen/immersive_mode=true
+          EOF
+
+      - name: Exportar o AAB
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /home/runner/upload.jks
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: upload
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p saida
+          godot --headless --path "$PROJ" --import
+          godot --headless --path "$PROJ" --install-android-build-template --export-release Android "$PWD/saida/mito-das-neves.aab"
+          test -f saida/mito-das-neves.aab
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mito-das-neves-aab
+          path: saida/*.aab
